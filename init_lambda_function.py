@@ -1,7 +1,6 @@
 # This function populates the DDB tables with existing TGW routes. This should be executed before deploying the route
 # monitoring solution. It can also ran anythime there is discrapancy between the DDB tables and actual routes in TGW.
 
-from __future__ import print_function
 import boto3
 import json
 import os
@@ -9,9 +8,10 @@ import os
 
 # Initializing boto3 clients used in this function
 tgwregion = os.environ['tgwregion']
+aws_region = os.environ.get('AWS_REGION', 'us-west-2')
 ec2 = boto3.client('ec2', region_name=tgwregion)
 s3 = boto3.client('s3')
-dynamodb = boto3.client('dynamodb', region_name='us-west-2')
+dynamodb = boto3.client('dynamodb', region_name=aws_region)
 s3bucket= os.environ['s3bucket']
 ddbtableout= os.environ['ddbtableout']
 ddbtablein= os.environ['ddbtablein']

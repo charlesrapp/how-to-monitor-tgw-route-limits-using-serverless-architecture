@@ -1,13 +1,13 @@
 # This function gets triggered by CloudWatch events matching 'TGW-ROUTE-UNINSTALLED' or 'TGW-ROUTE-INSTALLED' and then extracts the required parameters from the logs to delete or add records to the DynamoDb table.
 
-from __future__ import print_function
 import json
 import boto3
 import os
 
 # Initialize boto3 clients used in this function
 tgwregion = os.environ['tgwregion']
-dynamodb = boto3.client('dynamodb', region_name='us-west-2')
+aws_region = os.environ.get('AWS_REGION', 'us-west-2')
+dynamodb = boto3.client('dynamodb', region_name=aws_region)
 ddbtableout= os.environ['ddbtableout']
 ddbtablein= os.environ['ddbtablein']
 

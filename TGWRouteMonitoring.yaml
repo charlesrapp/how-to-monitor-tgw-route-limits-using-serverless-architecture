@@ -35,7 +35,9 @@ Resources:
         -
           AttributeName: "transitGatewayRouteTableId"
           AttributeType: "S"
-
+        -
+          AttributeName: "transitGatewayId"
+          AttributeType: "S"
       KeySchema:
         -
           AttributeName: "destinationCidrBlock"
@@ -43,22 +45,18 @@ Resources:
         -
           AttributeName: "transitGatewayRouteTableId"
           KeyType: "RANGE"
-      ProvisionedThroughput:
-        ReadCapacityUnits: 5
-        WriteCapacityUnits: 5
-
-  WriteCapacityScalableTargetOut:
-    Type: AWS::ApplicationAutoScaling::ScalableTarget
-    Properties:
-      MaxCapacity: 15
-      MinCapacity: 5
-      ResourceId: !Join
-        - /
-        - - table
-          - !Ref RoutesDDBTableOut
-      RoleARN: !GetAtt ScalingRole.Arn
-      ScalableDimension: dynamodb:table:WriteCapacityUnits
-      ServiceNamespace: dynamodb
+      BillingMode: PAY_PER_REQUEST
+      GlobalSecondaryIndexes:
+        -
+          IndexName: "transitGatewayId-index"
+          KeySchema:
+            -
+              AttributeName: "transitGatewayId"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "KEYS_ONLY"
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
 
   RoutesDDBTableIn:
     Type: AWS::DynamoDB::Table
@@ -70,7 +68,9 @@ Resources:
         -
           AttributeName: "resourceId"
           AttributeType: "S"
-
+        -
+          AttributeName: "tgwAttachmentId"
+          AttributeType: "S"
       KeySchema:
         -
           AttributeName: "destinationCidrBlock"
@@ -78,81 +78,18 @@ Resources:
         -
           AttributeName: "resourceId"
           KeyType: "RANGE"
-      ProvisionedThroughput:
-        ReadCapacityUnits: 5
-        WriteCapacityUnits: 5
-
-  WriteCapacityScalableTargetIn:
-    Type: AWS::ApplicationAutoScaling::ScalableTarget
-    Properties:
-      MaxCapacity: 15
-      MinCapacity: 5
-      ResourceId: !Join
-        - /
-        - - table
-          - !Ref RoutesDDBTableIn
-      RoleARN: !GetAtt ScalingRole.Arn
-      ScalableDimension: dynamodb:table:WriteCapacityUnits
-      ServiceNamespace: dynamodb
-
-
-  ScalingRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          -
-            Effect: "Allow"
-            Principal:
-              Service:
-                - application-autoscaling.amazonaws.com
-            Action:
-              - "sts:AssumeRole"
-      Path: "/"
-      Policies:
+      BillingMode: PAY_PER_REQUEST
+      GlobalSecondaryIndexes:
         -
-          PolicyName: "root"
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              -
-                Effect: "Allow"
-                Action:
-                  - "dynamodb:DescribeTable"
-                  - "dynamodb:UpdateTable"
-                  - "cloudwatch:PutMetricAlarm"
-                  - "cloudwatch:DescribeAlarms"
-                  - "cloudwatch:GetMetricStatistics"
-                  - "cloudwatch:SetAlarmState"
-                  - "cloudwatch:DeleteAlarms"
-                Resource: "*"
-
-  WriteScalingPolicyOut:
-    Type: AWS::ApplicationAutoScaling::ScalingPolicy
-    Properties:
-      PolicyName: WriteAutoScalingPolicyOut
-      PolicyType: TargetTrackingScaling
-      ScalingTargetId: !Ref WriteCapacityScalableTargetOut
-      TargetTrackingScalingPolicyConfiguration:
-        TargetValue: 50.0
-        ScaleInCooldown: 60
-        ScaleOutCooldown: 60
-        PredefinedMetricSpecification:
-          PredefinedMetricType: DynamoDBWriteCapacityUtilization
-
-  WriteScalingPolicyIn:
-    Type: AWS::ApplicationAutoScaling::ScalingPolicy
-    Properties:
-      PolicyName: WriteAutoScalingPolicyIn
-      PolicyType: TargetTrackingScaling
-      ScalingTargetId: !Ref WriteCapacityScalableTargetIn
-      TargetTrackingScalingPolicyConfiguration:
-        TargetValue: 50.0
-        ScaleInCooldown: 60
-        ScaleOutCooldown: 60
-        PredefinedMetricSpecification:
-          PredefinedMetricType: DynamoDBWriteCapacityUtilization
+          IndexName: "tgwAttachmentId-index"
+          KeySchema:
+            -
+              AttributeName: "tgwAttachmentId"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "KEYS_ONLY"
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
 
   InitLambdaExecutionRole:
     Type: 'AWS::IAM::Role'
@@ -189,13 +126,9 @@ Resources:
               - Effect: Allow
                 Action:
                   - dynamodb:PutItem 
-                Resource: !Join
-                            - ''
-                            - - 'arn:aws:dynamodb:'
-                              - Ref: AWS::Region
-                              - ':'
-                              - Ref: AWS::AccountId
-                              - ':table/*'
+                Resource:
+                  - !GetAtt RoutesDDBTableOut.Arn
+                  - !GetAtt RoutesDDBTableIn.Arn
               - Effect: Allow
                 Action:
                   - s3:PutObject
@@ -234,13 +167,11 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:DeleteItem
                   - dynamodb:Query
-                Resource: !Join
-                            - ''
-                            - - 'arn:aws:dynamodb:'
-                              - Ref: AWS::Region
-                              - ':'
-                              - Ref: AWS::AccountId
-                              - ':table/*'
+                Resource:
+                  - !GetAtt RoutesDDBTableOut.Arn
+                  - !GetAtt RoutesDDBTableIn.Arn
+                  - !Sub "${RoutesDDBTableOut.Arn}/index/*"
+                  - !Sub "${RoutesDDBTableIn.Arn}/index/*"
   PutMetricLambdaExecutionRole:
     Type: 'AWS::IAM::Role'
     Properties:
@@ -272,14 +203,12 @@ Resources:
                 Resource: "*"
               - Effect: Allow
                 Action:
-                  - dynamodb:Scan
-                Resource: !Join
-                            - ''
-                            - - 'arn:aws:dynamodb:'
-                              - Ref: AWS::Region
-                              - ':'
-                              - Ref: AWS::AccountId
-                              - ':table/*'
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt RoutesDDBTableOut.Arn
+                  - !GetAtt RoutesDDBTableIn.Arn
+                  - !Sub "${RoutesDDBTableOut.Arn}/index/*"
+                  - !Sub "${RoutesDDBTableIn.Arn}/index/*"
               - Effect: Allow
                 Action: 
                   - cloudwatch:PutMetricData
@@ -297,14 +226,16 @@ Resources:
       Code:
         S3Bucket: !Ref S3BucketWithDeploymentPackage
         S3Key: init_lambda_function.py.zip    
-      Runtime: python3.8
-      Timeout: 60
+      Runtime: python3.13
+      Timeout: 900
+      MemorySize: 1024
       Environment:
         Variables:
           s3bucket: !Ref S3BucketForTGWRoutesExport
           ddbtableout: !Ref RoutesDDBTableOut
           ddbtablein: !Ref RoutesDDBTableIn
           tgwregion: !Ref TGWRegion
+          AWS_REGION: !Ref AWS::Region
 
   UpdateLambdaFunction:
     Type: AWS::Lambda::Function
@@ -314,13 +245,15 @@ Resources:
       Code:
         S3Bucket: !Ref S3BucketWithDeploymentPackage
         S3Key: update_lambda_function.py.zip    
-      Runtime: python3.8
-      Timeout: 60
+      Runtime: python3.13
+      Timeout: 300
+      MemorySize: 512
       Environment:
         Variables:
           ddbtableout: !Ref RoutesDDBTableOut
           ddbtablein: !Ref RoutesDDBTableIn
           tgwregion: !Ref TGWRegion
+          AWS_REGION: !Ref AWS::Region
 
 
   PutMetricLambdaFunction:
@@ -331,14 +264,16 @@ Resources:
       Code:
         S3Bucket: !Ref S3BucketWithDeploymentPackage
         S3Key: put_metric_lambda_function.py.zip    
-      Runtime: python3.8
-      Timeout: 60
+      Runtime: python3.13
+      Timeout: 300
+      MemorySize: 512
       Environment:
         Variables:
           NameSpace: !Ref CloudWatchMetricNameSpace
           ddbtableout: !Ref RoutesDDBTableOut
           ddbtablein: !Ref RoutesDDBTableIn
           tgwregion: !Ref TGWRegion
+          AWS_REGION: !Ref AWS::Region
 
   RouteInstallEventRule: 
     Type: AWS::Events::Rule

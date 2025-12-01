@@ -1,115 +1,153 @@
 # This script pushes the metric of routes in and out, from and to all attachments of a transit gateway. It also pushes metric for total routes in a transit gateway.
 
-from __future__ import print_function
 import json
 import boto3
 import os
 
 # Initialized boto3 clients used in this function
 tgwregion = os.environ['tgwregion']
-dynamodb = boto3.client('dynamodb', region_name='us-west-2')
+aws_region = os.environ.get('AWS_REGION', 'us-west-2')
+dynamodb = boto3.client('dynamodb', region_name=aws_region)
 ec2 = boto3.client('ec2', region_name=tgwregion)
-cloudwatch = boto3.client('cloudwatch', region_name='us-west-2')
+cloudwatch = boto3.client('cloudwatch', region_name=aws_region)
 ddbtableout= os.environ['ddbtableout']
 ddbtablein= os.environ['ddbtablein']
 namespace = os.environ['NameSpace']
 
-#print('Loading function')
-
 
 def lambda_handler(event, context):
-#    print(event)
-    response = ec2.describe_transit_gateway_attachments()
-#    print (response)
-#    print (len(response['TransitGatewayAttachments']))
-#Iterate through the response of describe-transit-gateway-attachments api call calculate in and out prefic count for each attachment
-    for i in range (len(response['TransitGatewayAttachments'])):
-#        print (response['TransitGatewayAttachments'][i]['ResourceType']+", "+response['TransitGatewayAttachments'][i]['TransitGatewayAttachmentId']+", "+response['TransitGatewayAttachments'][i]['Association']['TransitGatewayRouteTableId'])
-        TransitGatewayAttachmentId = response['TransitGatewayAttachments'][i]['TransitGatewayAttachmentId']
-        TransitGatewayRouteTableId = response['TransitGatewayAttachments'][i]['Association']['TransitGatewayRouteTableId']
-        ResourceType = response['TransitGatewayAttachments'][i]['ResourceType']
-        ResourceId = response['TransitGatewayAttachments'][i]['ResourceId']
-        DimensionName = ResourceType+"-"+ResourceId
-        DimensionNameIn = DimensionName+"-IN"
-        DimensionNameOut = DimensionName+"-Out"
-        TransitGatewayId = response['TransitGatewayAttachments'][i]['TransitGatewayId']
-        TGWTotal = TransitGatewayId+"-Total"
-# Scan the DDB table to count routes advertised by the attachment to the TGW
-        In = dynamodb.scan(
-            TableName=ddbtablein,
-            FilterExpression='#75c00 = :75c00',
-            ExpressionAttributeNames={'#75c00':'tgwAttachmentId'},
-            ExpressionAttributeValues={':75c00': {'S':TransitGatewayAttachmentId}}
-        )
-#        print (In['Count'])
-# Push the incoming route counts to CloudWatch custom metric
-        putMetricIn = cloudwatch.put_metric_data(
-            MetricData=[
-                {
-                    'MetricName': 'Routes',
-                    'Dimensions': [
-                        {
-                            'Name': DimensionName,
-                            'Value': DimensionNameIn
-                        },
-                    ],
-                    'Unit': 'Count',
-                    'Value': (In['Count'])
-                },
-            ],
-            Namespace=namespace
-        )
-#        print (putMetricIn)
-# Scan the DDB table to count routes propagated to the attachment by TGW
-        Out = dynamodb.scan(
-            TableName=ddbtableout,
-            FilterExpression = "#14260 = :14260 And #14261 <> :14261 And #14262 = :14262",
-            ExpressionAttributeNames = {"#14260":"transitGatewayRouteTableId","#14261":"tgwAttachmentId","#14262":"routeState"},
-            ExpressionAttributeValues = {":14260": {"S":TransitGatewayRouteTableId},":14261": {"S":TransitGatewayAttachmentId},":14262": {"S":"active"}}
-        )
-#        print (Out['Count'])
-# Push the outgoing route counts to CloudWatch custom metric
-        putMetricOut = cloudwatch.put_metric_data(
-            MetricData = [
-                {
-                    'MetricName': 'Routes',
-                    'Dimensions': [
-                        {
-                            'Name': DimensionName,
-                            'Value': DimensionNameOut
-                    },
-                 ],
-                    'Unit': 'Count',
-                    'Value': (Out['Count'])
-            },
-            ],
-            Namespace = namespace
-            )
-#        print(putMetricOut)
-# Scan the DDB table to count total routes in TGW
-        Total = dynamodb.scan(
-            TableName=ddbtableout,
-            FilterExpression = "#fb3f0 = :fb3f0",
-            ExpressionAttributeNames = {"#fb3f0":"transitGatewayId"},
-            ExpressionAttributeValues = {":fb3f0": {"S":TransitGatewayId}}
-        )
-# Push the total route counts to CloudWatch custom metric    
-        putMetricTotal = cloudwatch.put_metric_data(
-            MetricData=[
-            {
-                'MetricName': 'Routes',
-                'Dimensions': [
+    try:
+        response = ec2.describe_transit_gateway_attachments()
+        
+        # Track unique TGWs for total count
+        tgw_totals = {}
+        
+        # Iterate through attachments and calculate route counts
+        for attachment in response['TransitGatewayAttachments']:
+            TransitGatewayAttachmentId = attachment['TransitGatewayAttachmentId']
+            TransitGatewayRouteTableId = attachment['Association']['TransitGatewayRouteTableId']
+            ResourceType = attachment['ResourceType']
+            ResourceId = attachment['ResourceId']
+            DimensionName = ResourceType+"-"+ResourceId
+            DimensionNameIn = DimensionName+"-IN"
+            DimensionNameOut = DimensionName+"-Out"
+            TransitGatewayId = attachment['TransitGatewayId']
+            TGWTotal = TransitGatewayId+"-Total"
+            
+            # Query routes advertised by the attachment to TGW using GSI
+            try:
+                In = dynamodb.query(
+                    TableName=ddbtablein,
+                    IndexName='tgwAttachmentId-index',
+                    KeyConditionExpression='tgwAttachmentId = :id',
+                    ExpressionAttributeValues={':id': {'S': TransitGatewayAttachmentId}},
+                    Select='COUNT'
+                )
+                count_in = In['Count']
+            except Exception as e:
+                print(f"Error querying routes for attachment {TransitGatewayAttachmentId}: {str(e)}")
+                count_in = 0
+            
+            # Push incoming route counts to CloudWatch
+            putMetricIn = cloudwatch.put_metric_data(
+                MetricData=[
                     {
-                        'Name': TGWTotal,
-                        'Value': 'Total'
+                        'MetricName': 'Routes',
+                        'Dimensions': [
+                            {
+                                'Name': DimensionName,
+                                'Value': DimensionNameIn
+                            },
+                        ],
+                        'Unit': 'Count',
+                        'Value': count_in
                     },
                 ],
-                    'Unit': 'Count',
-                    'Value': (Total['Count'])
+                Namespace=namespace
+            )
+            
+            # Query routes propagated to the attachment by TGW
+            # Note: This still requires filtering, but on a smaller dataset (routes in specific route table)
+            try:
+                Out = dynamodb.query(
+                    TableName=ddbtableout,
+                    KeyConditionExpression='transitGatewayRouteTableId = :rtid',
+                    FilterExpression='tgwAttachmentId <> :aid AND routeState = :state',
+                    ExpressionAttributeValues={
+                        ':rtid': {'S': TransitGatewayRouteTableId},
+                        ':aid': {'S': TransitGatewayAttachmentId},
+                        ':state': {'S': 'active'}
+                    },
+                    Select='COUNT'
+                )
+                count_out = Out['Count']
+            except Exception as e:
+                print(f"Error querying outgoing routes for attachment {TransitGatewayAttachmentId}: {str(e)}")
+                count_out = 0
+            
+            # Push outgoing route counts to CloudWatch
+            putMetricOut = cloudwatch.put_metric_data(
+                MetricData = [
+                    {
+                        'MetricName': 'Routes',
+                        'Dimensions': [
+                            {
+                                'Name': DimensionName,
+                                'Value': DimensionNameOut
+                        },
+                     ],
+                        'Unit': 'Count',
+                        'Value': count_out
                 },
                 ],
                 Namespace = namespace
             )
-#        print(putMetricTotal)
-#        print (Total['Count'])
-    
+            
+            # Track TGW for total count
+            if TransitGatewayId not in tgw_totals:
+                tgw_totals[TransitGatewayId] = TGWTotal
+        
+        # Query total routes for each TGW using GSI
+        for TransitGatewayId, TGWTotal in tgw_totals.items():
+            try:
+                Total = dynamodb.query(
+                    TableName=ddbtableout,
+                    IndexName='transitGatewayId-index',
+                    KeyConditionExpression='transitGatewayId = :id',
+                    ExpressionAttributeValues={':id': {'S': TransitGatewayId}},
+                    Select='COUNT'
+                )
+                total_count = Total['Count']
+            except Exception as e:
+                print(f"Error querying total routes for TGW {TransitGatewayId}: {str(e)}")
+                total_count = 0
+            
+            # Push total route counts to CloudWatch
+            putMetricTotal = cloudwatch.put_metric_data(
+                MetricData=[
+                {
+                    'MetricName': 'Routes',
+                    'Dimensions': [
+                        {
+                            'Name': TGWTotal,
+                            'Value': 'Total'
+                        },
+                    ],
+                        'Unit': 'Count',
+                        'Value': total_count
+                    },
+                    ],
+                    Namespace = namespace
+                )
+        
+        return {
+            'statusCode': 200,
+            'body': json.dumps(f'Successfully published metrics for {len(response["TransitGatewayAttachments"])} attachments')
+        }
+        
+    except Exception as e:
+        print(f"Fatal error in lambda_handler: {str(e)}")
+        return {
+            'statusCode': 500,
+            'body': json.dumps(f'Error: {str(e)}')
+        }
